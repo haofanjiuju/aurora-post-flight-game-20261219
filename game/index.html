@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emberpost — Dusk Courier of the Shattered Isles</title>
+<meta name="description" content="A complete offline flight game: thread lantern rings, drop medicine over island villages, survey the fogline and land home at dusk.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="stage">
+  <canvas id="gl-canvas"></canvas>
+  <canvas id="hud-canvas"></canvas>
+
+  <section id="title-screen" class="screen">
+    <div class="title-block">
+      <p class="kicker">THE SHATTERED ISLES · LAST LIGHT POST</p>
+      <h1>EMBERPOST</h1>
+      <p class="subtitle">Dusk Courier — fly the evening mail between the islands</p>
+    </div>
+    <div id="mission-cards" class="mission-cards"></div>
+    <div class="title-row">
+      <div id="difficulty-picker" class="difficulty-picker" role="group" aria-label="Difficulty"></div>
+      <button id="start-button" class="primary-button">Take off ▸</button>
+    </div>
+    <p class="controls-line">
+      <strong>W A S D</strong> fly · <strong>Shift / Ctrl</strong> throttle ·
+      <strong>Space</strong> flaps &amp; brake · <strong>B</strong> drop cargo ·
+      <strong>C</strong> cockpit · <strong>mouse drag</strong> stick · <strong>wheel</strong> throttle
+    </p>
+  </section>
+
+  <section id="briefing-screen" class="screen hidden">
+    <div class="panel-card">
+      <p class="kicker" id="briefing-kind">SORTIE BRIEFING</p>
+      <h2 id="briefing-title">The Lantern Circuit</h2>
+      <p id="briefing-text"></p>
+      <ul id="briefing-objectives" class="objective-list"></ul>
+      <p id="briefing-conditions" class="conditions-line"></p>
+      <div class="button-row">
+        <button id="briefing-back" class="ghost-button">← Sorties</button>
+        <button id="briefing-start" class="primary-button">Engine start ▸</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="pause-screen" class="screen hidden">
+    <div class="panel-card narrow">
+      <h2>Paused</h2>
+      <p>The dusk holds its breath. Your courier is circling in the last of the light.</p>
+      <div id="pause-controls" class="controls-grid"></div>
+      <div class="button-row">
+        <button id="pause-resume" class="primary-button">Resume ▸</button>
+        <button id="pause-restart" class="ghost-button">Restart sortie</button>
+        <button id="pause-quit" class="ghost-button">Back to sorties</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="complete-screen" class="screen hidden">
+    <div class="panel-card">
+      <p class="kicker">MAIL DELIVERED</p>
+      <h2 id="complete-title">Sortie complete</h2>
+      <p id="complete-summary"></p>
+      <table id="complete-table" class="score-table"></table>
+      <div class="button-row">
+        <button id="complete-again" class="primary-button">Fly it again ▸</button>
+        <button id="complete-menu" class="ghost-button">All sorties</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="crashed-screen" class="screen hidden">
+    <div class="panel-card narrow">
+      <p class="kicker danger">SORTIE LOST</p>
+      <h2 id="crashed-title">She went down</h2>
+      <p id="crashed-text"></p>
+      <table id="crashed-table" class="score-table"></table>
+      <div class="button-row">
+        <button id="crashed-retry" class="primary-button">Try again ▸</button>
+        <button id="crashed-menu" class="ghost-button">All sorties</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="toast" class="toast hidden"></div>
+</main>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

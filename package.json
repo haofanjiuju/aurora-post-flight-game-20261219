@@ -1,0 +1,1 @@
+{"description":"Emberpost: a dusk courier flight game over the Shattered Isles. Static files, no build step.","name":"emberpost-dusk-courier","private":true,"scripts":{"serve":"node serve.ts","test":"node --test tests/*.mjs"},"type":"module"}
