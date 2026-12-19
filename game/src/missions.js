@@ -1,246 +1,156 @@
-// missions.js — the three Emberpost sorties and the scoring that makes
-// throttle, fuel and hull into decisions: a ring circuit against the clock,
-// medicine drops over the villages, and a low fogline survey between the
-// lighthouses. Every sortie ends the same way: bring her home and land.
+// missions.js — one night's route for the aurora post plane.
+//
+// Three kinds of work, then home:
+//   ring   — thread the lit gates strung along the fjord (timed, scored);
+//   drop   — put the mail crate into the flare circle at Holmvik (key B);
+//   rescue — find the stranded boat's flare off Fyrtarn and circle low
+//            over it until the coast guard has your fix;
+//   land   — bring her back to Skerra Strip in one piece.
+// The checks here are pure geometry so tests can fly the whole route.
 
-import { RUNWAY, VILLAGES, terrainHeight } from './world-data.js';
+import { RUNWAY } from './terrain.js';
 
 export const DIFFICULTIES = {
-  calm: { label: 'Calm Dusk', fuel: 60, wind: 2.2, hull: 100, scoreScale: 1 },
-  breezy: { label: 'Breezy', fuel: 48, wind: 5.5, hull: 100, scoreScale: 1.35 },
-  storm: { label: 'Storm Front', fuel: 40, wind: 9.5, hull: 80, scoreScale: 1.8 },
+  calm: {
+    id: 'calm', label: 'CALM NIGHT', wind: 1.5, gust: 0.6, fuelBurn: 0.8,
+    ringRadius: 62, scoreMult: 0.85,
+    blurb: 'Light air, generous rings, a full tank. Learn the fjord.',
+  },
+  standard: {
+    id: 'standard', label: 'POST RUN', wind: 4.5, gust: 1.8, fuelBurn: 1.0,
+    ringRadius: 52, scoreMult: 1.0,
+    blurb: 'The regular night mail: a working breeze off the water.',
+  },
+  storm: {
+    id: 'storm', label: 'AURORA STORM', wind: 9.5, gust: 4.5, fuelBurn: 1.18,
+    ringRadius: 44, scoreMult: 1.35,
+    blurb: 'Crosswind, gusts and tight gates. For pilots who grease it.',
+  },
 };
 
-function ring(x, y, z, radius, label) {
-  return { type: 'ring', x, y, z, radius, label, done: false };
-}
-
-function dropTarget(village) {
-  return {
-    type: 'drop',
-    x: village.x,
-    y: Math.max(terrainHeight(village.x, village.z), 4),
-    z: village.z,
-    radius: 130,
-    label: `Drop medicine over ${village.name}`,
-    done: false,
-  };
-}
-
-function surveyGate(x, z, label) {
-  return {
-    type: 'gate',
-    x,
-    y: Math.max(terrainHeight(x, z), 0) + 95,
-    z,
-    radius: 230,
-    maxHeightAboveGround: 150,
-    label,
-    done: false,
-  };
-}
-
-const landHome = () => ({
-  type: 'land',
-  x: RUNWAY.centerX,
-  y: RUNWAY.elevation,
-  z: RUNWAY.centerZ,
-  radius: 0,
-  label: 'Land on Emberholm Strip',
-  done: false,
-});
-
-export const MISSION_DEFS = [
-  {
-    id: 'lantern-circuit',
-    title: 'The Lantern Circuit',
-    kind: 'Ring race',
-    briefing:
-      'Thread the eight lantern rings around the isles in order, then land ' +
-      'back at Emberholm. Centred rings and a greased landing pay best; ' +
-      'the clock is always running and so is the fuel gauge.',
-    buildObjectives() {
-      return [
-        ring(120, 300, -420, 46, 'Ring 1 — out over the bay'),
-        ring(-760, 360, -1180, 44, 'Ring 2 — Gullrock shoulder'),
-        ring(-1980, 470, -1180, 42, 'Ring 3 — behind Gullrock'),
-        ring(-420, 430, -2380, 42, 'Ring 4 — Moth Islet crossing'),
-        ring(880, 520, -2620, 40, 'Ring 5 — Cinderpeak face'),
-        ring(1780, 500, -1980, 40, 'Ring 6 — Lantern Light'),
-        ring(2050, 380, -620, 42, 'Ring 7 — down the east shore'),
-        ring(760, 300, 240, 44, 'Ring 8 — home over Pale Islet'),
-        landHome(),
-      ];
+/** Build the night's objective list for a difficulty id. */
+export function createRoute(difficultyId = 'standard') {
+  const d = DIFFICULTIES[difficultyId] ?? DIFFICULTIES.standard;
+  const r = d.ringRadius;
+  return [
+    {
+      type: 'ring', id: 'ring-1', title: 'GATE 1 · THE BEND',
+      brief: 'Thread the amber gate where the fjord bends north.',
+      x: -215, y: 185, z: 1080, radius: r, heading: -0.18, done: false,
     },
-  },
-  {
-    id: 'medicine-run',
-    title: 'The Medicine Run',
-    kind: 'Cargo drops',
-    briefing:
-      'Three villages are waiting on fever medicine before dark. Fly to each ' +
-      'glowing drop zone, press B to release a crate, and mind the wind: a ' +
-      'crate dropped high and fast drifts. Low and slow is accurate, but ' +
-      'the hills are not forgiving. Land home when the hold is empty.',
-    buildObjectives() {
-      return [
-        dropTarget(VILLAGES[0]),
-        dropTarget(VILLAGES[1]),
-        dropTarget(VILLAGES[2]),
-        landHome(),
-      ];
+    {
+      type: 'ring', id: 'ring-2', title: 'GATE 2 · HOLMVIK TURN',
+      brief: 'Bank east through the second gate, toward the village lights.',
+      x: 330, y: 225, z: 1780, radius: r, heading: 0.85, done: false,
     },
-  },
-  {
-    id: 'fogline-survey',
-    title: 'Fogline Survey',
-    kind: 'Low patrol',
-    briefing:
-      'The fog is eating the shipping lanes. Survey five lighthouse gates ' +
-      'staying below 150 m above the ground so the camera can see the ' +
-      'water, then climb home and land. High passes do not count: the ' +
-      'survey only reads when you are down in the murk with it.',
-    buildObjectives() {
-      return [
-        surveyGate(420, 260, 'Gate 1 — Emberholm Light'),
-        surveyGate(-2750, 60, 'Gate 2 — West Sister Light'),
-        surveyGate(-1280, -1420, 'Gate 3 — Gullrock Light'),
-        surveyGate(-520, -3300, 'Gate 4 — Cinderpeak Light'),
-        surveyGate(2050, -1900, 'Gate 5 — Lantern Light'),
-        landHome(),
-      ];
+    {
+      type: 'drop', id: 'drop-holmvik', title: 'MAIL DROP · HOLMVIK',
+      brief: 'Line up on the flare circle and press B to drop the crate. Low and slow drops truest.',
+      x: 880, y: 0, z: 1620, radius: 95, done: false,
     },
-  },
-  {
-    id: 'free-flight',
-    title: 'Free Flight',
-    kind: 'No orders',
-    briefing:
-      'No cargo, no clock, no orders. The whole dusk is yours: tour the ' +
-      'isles, buzz the lighthouses, practise your landings. Press Esc and ' +
-      'choose a sortie whenever the post calls again.',
-    buildObjectives() {
-      return [];
+    {
+      type: 'ring', id: 'ring-3', title: 'GATE 3 · THE LONG REACH',
+      brief: 'West again, through the tall gate over the black water.',
+      x: -420, y: 240, z: 2260, radius: r, heading: -1.15, done: false,
     },
-  },
-];
-
-export function createMission(missionId, difficultyId = 'calm') {
-  const def = MISSION_DEFS.find((m) => m.id === missionId) ?? MISSION_DEFS[0];
-  const difficulty = DIFFICULTIES[difficultyId] ?? DIFFICULTIES.calm;
-  return {
-    id: def.id,
-    title: def.title,
-    kind: def.kind,
-    briefing: def.briefing,
-    difficultyId,
-    difficulty,
-    objectives: def.buildObjectives(),
-    index: 0,
-    score: 0,
-    elapsed: 0,
-    ringsCentred: 0,
-    dropsLanded: 0,
-    finished: false,
-    log: [],
-  };
+    {
+      type: 'rescue', id: 'rescue-fyrtarn', title: 'RESCUE FIX · FYRTARN',
+      brief: 'A boat is firing flares off the light. Circle low over the flare for 6 seconds to mark her.',
+      x: -760, y: 0, z: 2480, radius: 330, maxAltitude: 210, holdSeconds: 6, progress: 0, done: false,
+    },
+    {
+      type: 'land', id: 'land-skerra', title: 'HOME · SKERRA STRIP',
+      brief: 'Bring her home. Flaps down, 75 knots over the fence, gentle sink.',
+      x: RUNWAY.x, y: RUNWAY.elevation, z: 0, radius: 430, done: false,
+    },
+  ];
 }
 
-export function currentObjective(mission) {
-  return mission.objectives[mission.index] ?? null;
+export function distance3d(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 
-// Points for threading a ring, by how close to dead centre the plane passed.
-export function ringScore(offsetMetres, radius) {
-  const t = Math.max(0, 1 - offsetMetres / radius);
-  return Math.round(250 + 750 * t * t);
+export function horizontalDistance(a, b) {
+  return Math.hypot(a.x - b.x, a.z - b.z);
 }
 
-// Points for a medicine crate, by where it came to rest.
-export function dropScore(distanceMetres, radius) {
-  if (distanceMetres > radius) return Math.max(0, Math.round(120 - distanceMetres * 0.4));
-  const t = 1 - distanceMetres / radius;
-  return Math.round(300 + 900 * t * t);
+/** Bearing from the plane to a point, radians clockwise from north. */
+export function bearingTo(from, to) {
+  return Math.atan2(to.x - from.x, to.z - from.z);
 }
 
-export function gateScore(heightAboveGround) {
-  const t = Math.max(0, 1 - heightAboveGround / 150);
-  return Math.round(300 + 500 * t);
-}
-
-// Advances the mission against the plane's position. `heightAboveGround` is
-// passed in so this module stays free of renderer concerns. Returns event
-// objects for the game layer: { kind: 'ring'|'gate'|'too-high', points }.
-export function updateMission(mission, plane, heightAboveGround, dt) {
-  const events = [];
-  if (mission.finished) return events;
-  mission.elapsed += dt;
-  const objective = currentObjective(mission);
-  if (!objective || objective.type === 'land' || objective.type === 'drop') return events;
-
-  const dx = plane.x - objective.x;
-  const dy = plane.y - objective.y;
-  const dz = plane.z - objective.z;
-  const distance = Math.hypot(dx, dy, dz);
-
-  if (objective.type === 'ring' && distance <= objective.radius) {
-    const points = Math.round(ringScore(distance, objective.radius) * mission.difficulty.scoreScale);
-    mission.score += points;
-    if (distance < objective.radius * 0.35) mission.ringsCentred += 1;
-    objective.done = true;
-    mission.index += 1;
-    mission.log.push(`${objective.label}: +${points}`);
-    events.push({ kind: 'ring', points, label: objective.label });
+/**
+ * Did the plane just thread this ring? True when the segment flown this
+ * frame crosses the ring's disc: inside the radius at the plane of the
+ * gate. Generous by design — a wingtip through the glow still counts,
+ * but the score notes how central it was.
+ */
+export function checkRingCrossing(prev, now, ring) {
+  const nx = Math.sin(ring.heading), nz = Math.cos(ring.heading); // gate normal
+  const sidePrev = (prev.x - ring.x) * nx + (prev.z - ring.z) * nz;
+  const sideNow = (now.x - ring.x) * nx + (now.z - ring.z) * nz;
+  if (sidePrev === 0 || Math.sign(sidePrev) === Math.sign(sideNow)) {
+    // No crossing this frame; still accept a dead-centre pass at low frame
+    // rates so a fast plane cannot tunnel through unnoticed.
+    return distance3d(now, ring) < ring.radius * 0.55
+      ? { hit: true, centrality: 1 - distance3d(now, ring) / ring.radius }
+      : { hit: false, centrality: 0 };
   }
+  const t = sidePrev / (sidePrev - sideNow);
+  const cx = prev.x + (now.x - prev.x) * t;
+  const cy = prev.y + (now.y - prev.y) * t;
+  const cz = prev.z + (now.z - prev.z) * t;
+  const offCentre = Math.hypot(cx - ring.x, cy - ring.y, cz - ring.z);
+  return {
+    hit: offCentre <= ring.radius,
+    centrality: Math.max(0, 1 - offCentre / ring.radius),
+    offCentre,
+  };
+}
 
-  if (objective.type === 'gate') {
-    const flat = Math.hypot(dx, dz);
-    if (flat <= objective.radius) {
-      if (heightAboveGround <= objective.maxHeightAboveGround) {
-        const points = Math.round(gateScore(heightAboveGround) * mission.difficulty.scoreScale);
-        mission.score += points;
-        objective.done = true;
-        mission.index += 1;
-        mission.log.push(`${objective.label}: +${points}`);
-        events.push({ kind: 'gate', points, label: objective.label });
-      } else if (!objective.warnedAt || mission.elapsed - objective.warnedAt > 6) {
-        objective.warnedAt = mission.elapsed;
-        events.push({ kind: 'too-high', points: 0, label: objective.label });
-      }
-    }
+/** Where a dropped crate lands: it keeps the plane's velocity, then falls. */
+export function stepCargo(crate, dt, groundHeight) {
+  crate.vy -= 9.81 * dt;
+  crate.vx *= Math.exp(-0.55 * dt); // parachute drag bleeds the throw
+  crate.vz *= Math.exp(-0.55 * dt);
+  crate.x += crate.vx * dt;
+  crate.y += crate.vy * dt;
+  crate.z += crate.vz * dt;
+  if (crate.y <= groundHeight + 0.6) {
+    crate.y = groundHeight + 0.6;
+    crate.landed = true;
   }
-  return events;
+  return crate;
 }
 
-// A crate has landed: score it against the current drop objective.
-export function resolveDrop(mission, crateX, crateZ) {
-  const objective = currentObjective(mission);
-  if (!objective || objective.type !== 'drop') return null;
-  const distance = Math.hypot(crateX - objective.x, crateZ - objective.z);
-  const points = Math.round(dropScore(distance, objective.radius) * mission.difficulty.scoreScale);
-  mission.score += points;
-  mission.dropsLanded += 1;
-  objective.done = true;
-  mission.index += 1;
-  mission.log.push(`${objective.label}: +${points} (${Math.round(distance)} m out)`);
-  return { kind: 'drop', points, distance, label: objective.label };
+export function createCargo(plane) {
+  return {
+    x: plane.x, y: plane.y - 2.5, z: plane.z,
+    vx: Math.sin(plane.heading) * plane.speed * 0.92,
+    vy: Math.min(plane.vspeed, 0) - 1,
+    vz: Math.cos(plane.heading) * plane.speed * 0.92,
+    landed: false,
+  };
 }
 
-// Final tally when the wheels stop on the strip: landing style, fuel left,
-// hull intact, and a par-time bonus that rewards a brisk sortie.
-export function finishMission(mission, plane, landingPoints) {
-  const parSeconds = 120 + mission.objectives.length * 30;
-  const timeBonus = Math.max(0, Math.round((parSeconds - mission.elapsed) * 4));
-  const fuelBonus = Math.round(plane.fuel * 9);
-  const hullBonus = Math.round(plane.hull * 4);
-  const landingBonus = landingPoints * 8;
-  const total = mission.score + timeBonus + fuelBonus + hullBonus + landingBonus;
-  mission.finished = true;
-  return { timeBonus, fuelBonus, hullBonus, landingBonus, total, parSeconds };
+/** Grade a crate landing against the flare circle. */
+export function gradeDrop(crate, zone) {
+  const dist = horizontalDistance(crate, zone);
+  if (dist <= zone.radius * 0.45) return { hit: true, label: 'DEAD CENTRE', dist, points: 500 };
+  if (dist <= zone.radius) return { hit: true, label: 'IN THE CIRCLE', dist, points: 320 };
+  if (dist <= zone.radius * 1.8) return { hit: false, label: 'LONG WALK FOR THE POSTIE', dist, points: 90 };
+  return { hit: false, label: 'LOST TO THE FJORD', dist, points: 0 };
 }
 
-export function formatClock(seconds) {
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${String(s).padStart(2, '0')}`;
+/**
+ * Rescue fix: accumulate seconds spent low and near the flare. Returns
+ * the new progress; the objective completes at holdSeconds.
+ */
+export function stepRescue(objective, plane, dt) {
+  const near = horizontalDistance(plane, objective) <= objective.radius;
+  const low = plane.y <= objective.maxAltitude;
+  if (near && low && !plane.onGround) objective.progress += dt;
+  else objective.progress = Math.max(0, objective.progress - dt * 0.35);
+  objective.done = objective.progress >= objective.holdSeconds;
+  return objective;
 }

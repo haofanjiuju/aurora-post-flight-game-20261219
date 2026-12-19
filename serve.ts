@@ -1,9 +1,11 @@
-// A tiny static server for game/ (Node 22, standard library only), so
-// Emberpost can be played locally without a build step:
-//   node serve.ts            -> http://localhost:8080
-//   node serve.ts --port 9000
-// It serves only files inside game/, with the MIME types a browser game
-// needs, and refuses anything that tries to climb out of the folder.
+// serve.ts — a tiny static server for game/ (Node 22, standard library).
+//
+// `node serve.ts` serves the game on http://localhost:8080 so it can be
+// played and screenshot exactly as a desktop browser would load it.
+// It sends the MIME types a browser game needs, refuses any path outside
+// game/, and does nothing else clever: a development convenience, not a
+// web server for the internet.
+
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
@@ -11,8 +13,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('./game', import.meta.url)));
 const args = process.argv.slice(2);
-const portFlag = args.indexOf('--port');
-const requested = portFlag === -1 ? 8080 : Number(args[portFlag + 1]);
+const portIndex = args.indexOf('--port');
+const requested = portIndex === -1 ? 8080 : Number(args[portIndex + 1]);
 const port = Number.isInteger(requested) && requested > 0 && requested < 65536 ? requested : 8080;
 
 const MIME: Record<string, string> = {
@@ -27,7 +29,6 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.txt': 'text/plain; charset=utf-8',
-  '.wasm': 'application/wasm',
 };
 
 createServer((request, response) => {
@@ -61,5 +62,5 @@ createServer((request, response) => {
   });
   createReadStream(file).pipe(response);
 }).listen(port, '127.0.0.1', () => {
-  console.log(`Emberpost is on http://localhost:${port}`);
+  console.log(`AURORA POST is on http://localhost:${port}`);
 });

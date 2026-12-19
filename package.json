@@ -1,1 +1,1 @@
-{"description":"Emberpost: a dusk courier flight game over the Shattered Isles. Static files, no build step.","name":"emberpost-dusk-courier","private":true,"scripts":{"serve":"node serve.ts","test":"node --test tests/*.mjs"},"type":"module"}
+{"description":"AURORA POST — night freight over the Skerra fjords. A complete offline flight game in static files.","engines":{"node":">=22.18"},"name":"aurora-post","private":true,"scripts":{"dossier":"node main.ts","serve":"node serve.ts","test":"node --test tests/*.mjs"},"type":"module","version":"1.0.0"}

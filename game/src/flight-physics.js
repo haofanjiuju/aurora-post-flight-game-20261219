@@ -1,232 +1,202 @@
-// flight-physics.js — the Emberpost courier plane: throttle, lift, stall,
-// banked turns, wind drift, fuel burn and touchdown judgement.
-// Pure simulation with no DOM: stepFlight advances one fixed slice and the
-// renderer simply draws wherever the state ended up. Units are metres,
-// metres per second and radians; the HUD converts to knots and feet.
+// flight-physics.js — the aeroplane model for AURORA POST.
+//
+// A small, honest flight model rather than an arcade velocity hack:
+//   * thrust fights quadratic drag, so the throttle sets a cruise speed;
+//   * climbing trades speed for height (gravity along the flight path) and
+//     diving buys it back;
+//   * lift fades below the stall speed — the nose drops, the sink builds,
+//     and only speed (nose down, power on) recovers it;
+//   * turns come from bank: heading rate = g * tan(roll) / airspeed, so a
+//     steep bank at low speed turns tight but bleeds energy;
+//   * flaps lower the stall speed and add drag; brakes only bite on wheels;
+//   * wind pushes the ground track sideways, which matters on final.
+// Everything here is pure and deterministic so the test suite can fly it.
 
-import { SEA_LEVEL, RUNWAY, isOnRunway, terrainHeight } from './world-data.js';
+export const GRAVITY = 9.81;
+export const STALL_SPEED_CLEAN = 25; // m/s, flaps up
+export const STALL_SPEED_FLAPS = 19.5; // m/s, flaps down
+export const MAX_SPEED = 96; // m/s structural / drag limit
+export const GEAR_HEIGHT = 2.2; // fuselage datum above the wheels, metres
 
-export const PLANE = {
-  maxThrustAccel: 13.5, // m/s^2 at full throttle, before drag
-  dragCoefficient: 0.00155, // quadratic drag; terminal speed ~93 m/s
-  brakeDrag: 0.0042, // extra drag with the airbrake / flaps out
-  gravity: 9.81,
-  stallSpeed: 27, // m/s clean
-  stallSpeedFlaps: 20, // m/s with flaps (Space) out
-  rotateSpeed: 31, // m/s needed to lift off the strip
-  maxPitch: 0.58,
-  maxRoll: 1.02,
-  gearHeight: 1.7, // fuselage datum above the ground when rolling
-  fuelCapacity: 60,
-};
+export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+export const lerp = (a, b, t) => a + (b - a) * t;
+export const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+export const knots = (metresPerSecond) => metresPerSecond * 1.94384;
+export const feet = (metres) => metres * 3.28084;
+export const headingDegrees = (headingRad) => ((headingRad * 180) / Math.PI % 360 + 360) % 360;
 
-export function createAircraft() {
+export function stallSpeed(state) {
+  return state.flaps ? STALL_SPEED_FLAPS : STALL_SPEED_CLEAN;
+}
+
+/** A fresh aeroplane parked on the runway threshold, engine idling. */
+export function createFlightState(overrides = {}) {
   return {
-    x: RUNWAY.centerX,
-    y: RUNWAY.elevation + PLANE.gearHeight,
-    z: RUNWAY.centerZ + RUNWAY.length / 2 - 60, // lined up, facing north
-    heading: 0,
-    pitch: 0,
-    roll: 0,
-    speed: 0,
-    verticalSpeed: 0,
-    throttle: 0,
-    fuel: PLANE.fuelCapacity,
-    hull: 100,
+    x: 0, y: 8.2, z: -330, // metres: east, up, north
+    heading: 0, // radians, 0 = north, clockwise seen from above
+    pitch: 0, // radians, positive = nose up
+    roll: 0, // radians, positive = right wing down
+    speed: 0, // m/s true airspeed along the flight path
+    vspeed: 0, // m/s vertical, derived each step
+    throttle: 0, // 0..1
+    flaps: false,
+    brake: false,
     onGround: true,
     stalled: false,
-    flaps: false,
-    engineOn: true,
-    distanceFlown: 0,
-    airTime: 0,
+    fuel: 100, // percent of the night's tank
+    hull: 100, // percent; hard arrivals and terrain strikes spend it
+    airborneTime: 0,
+    ...overrides,
   };
 }
 
-// Unit vectors of the airframe. Local axes: right +x, up +y, nose -z.
-export function aircraftAxes(heading, pitch, roll) {
-  const cp = Math.cos(pitch);
-  const forward = {
-    x: Math.sin(heading) * cp,
-    y: Math.sin(pitch),
-    z: -Math.cos(heading) * cp,
-  };
-  const rightFlat = { x: Math.cos(heading), y: 0, z: Math.sin(heading) };
-  const upFlat = {
-    x: rightFlat.y * forward.z - rightFlat.z * forward.y,
-    y: rightFlat.z * forward.x - rightFlat.x * forward.z,
-    z: rightFlat.x * forward.y - rightFlat.y * forward.x,
-  };
-  const cr = Math.cos(roll);
-  const sr = Math.sin(roll);
-  const right = {
-    x: rightFlat.x * cr - upFlat.x * sr,
-    y: rightFlat.y * cr - upFlat.y * sr,
-    z: rightFlat.z * cr - upFlat.z * sr,
-  };
-  const up = {
-    x: rightFlat.x * sr + upFlat.x * cr,
-    y: rightFlat.y * sr + upFlat.y * cr,
-    z: rightFlat.z * sr + upFlat.z * cr,
-  };
-  return { forward, right, up };
-}
-
-export function stallSpeedFor(state) {
-  return state.flaps ? PLANE.stallSpeedFlaps : PLANE.stallSpeed;
-}
-
-// How well the wing is flying: 1 above the stall, fading to 0 as speed dies.
-// Drives sink, control authority and the buffet warning together.
-export function liftFactor(state) {
-  const v = state.speed / stallSpeedFor(state);
-  return Math.max(0, Math.min(1, (v - 0.55) / 0.45));
-}
-
-function approach(current, target, rate, dt) {
-  const step = rate * dt;
-  if (current < target) return Math.min(target, current + step);
-  return Math.max(target, current - step);
-}
-
-// input: { pitchInput -1..1 (positive climbs), rollInput -1..1 (positive
-// banks right), throttleRate -1..1 per second, brake boolean }
-// env: { windX, windZ } in m/s.
-// Returns a list of event strings the game layer turns into sound and score:
-// 'liftoff', 'touchdown', 'hard-landing', 'crash', 'splash', 'scrape'.
-export function stepFlight(state, input, dt, env = { windX: 0, windZ: 0 }) {
-  const events = [];
+/**
+ * Advance the aeroplane one step.
+ * input: { pitchCmd, rollCmd } in -1..1, optional throttleSet (0..1) or
+ *        throttleDelta (per second), flaps / brake booleans.
+ * env:   { windX, windZ, groundHeight, fuelBurn } — wind in m/s,
+ *        groundHeight sampled under the aeroplane, fuelBurn a multiplier.
+ * Returns an events object: { liftedOff, touchedDown, stallWarning }.
+ */
+export function stepFlight(state, input, dt, env = {}) {
+  const events = { liftedOff: false, touchedDown: false, stallWarning: false };
   if (dt <= 0) return events;
-  state.flaps = !!input.brake;
+  dt = Math.min(dt, 0.05); // a hitching frame must not teleport the plane
+  const windX = env.windX ?? 0;
+  const windZ = env.windZ ?? 0;
+  const ground = env.groundHeight ?? 0;
+  const fuelBurn = env.fuelBurn ?? 1;
 
-  // --- throttle and fuel -------------------------------------------------
-  if (state.engineOn && state.fuel > 0) {
-    state.throttle = Math.max(0, Math.min(1, state.throttle + input.throttleRate * dt));
-  } else {
-    state.throttle = Math.max(0, state.throttle - dt * 0.8);
-    if (state.fuel <= 0) state.engineOn = false;
-  }
-  const burn = (0.16 + state.throttle * 0.85) * 0.052 * dt;
-  state.fuel = Math.max(0, state.fuel - (state.engineOn ? burn : 0));
+  // --- controls -----------------------------------------------------------
+  if (input.throttleSet !== undefined) state.throttle = clamp(input.throttleSet, 0, 1);
+  if (input.throttleDelta) state.throttle = clamp(state.throttle + input.throttleDelta * dt, 0, 1);
+  if (state.fuel <= 0) state.throttle = 0; // a dry tank makes no thrust
+  if (input.flaps !== undefined) state.flaps = !!input.flaps;
+  state.brake = !!input.brake;
 
-  // --- stall: the nose drops and the wing stops holding you up -----------
-  state.stalled = !state.onGround && state.speed < stallSpeedFor(state);
+  const pitchCmd = clamp(input.pitchCmd ?? 0, -1, 1);
+  const rollCmd = clamp(input.rollCmd ?? 0, -1, 1);
 
-  // --- attitude ----------------------------------------------------------
-  const authority = state.onGround ? 0.25 : 0.35 + 0.65 * liftFactor(state);
-  const pitchTarget = state.stalled ? -0.38 : input.pitchInput * PLANE.maxPitch;
-  state.pitch = approach(state.pitch, pitchTarget,
-    state.stalled ? 1.5 : 1.15 * authority + 0.25, dt);
-  const rollTarget = input.rollInput * PLANE.maxRoll;
-  state.roll = approach(state.roll, rollTarget, 1.9 * authority + 0.3, dt);
-  if (!state.onGround && Math.abs(input.rollInput) < 0.05) {
-    state.roll = approach(state.roll, 0, 0.55, dt); // gentle self-levelling
-  }
+  // Attitude chases the stick with first-order lag — weight you can feel,
+  // but never a fight. Control authority fades at very low speed.
+  const authority = clamp(state.speed / 30, 0.25, 1);
+  const targetRoll = state.onGround ? 0 : rollCmd * 1.02;
+  state.roll += (targetRoll - state.roll) * Math.min(1, dt * 3.4 * authority);
 
-  // --- speed: thrust against drag, climbing trades speed for height ------
-  const thrust = state.engineOn ? state.throttle * PLANE.maxThrustAccel : 0;
-  const dragK = PLANE.dragCoefficient + (state.flaps ? PLANE.brakeDrag : 0);
-  const drag = dragK * state.speed * state.speed;
-  const gravityAlongPath = state.onGround ? 0 : PLANE.gravity * Math.sin(state.pitch) * 0.88;
-  let accel = thrust - drag - gravityAlongPath;
-  if (state.onGround) {
-    accel -= state.speed * (state.flaps ? 0.16 : 0.035); // rolling friction / brakes
-    if (state.throttle < 0.05 && state.speed < 2) accel = Math.min(accel, 0);
-  }
-  state.speed = Math.max(0, state.speed + accel * dt);
+  const vStall = stallSpeed(state);
+  state.stalled = !state.onGround && state.speed < vStall;
+  events.stallWarning = state.stalled;
 
-  // --- heading: banked turns, tighter when slow, capped for sanity -------
+  let targetPitch = pitchCmd * 0.40;
+  if (state.onGround) targetPitch = Math.max(0, pitchCmd) * 0.16; // rotate, don't dig in
+  if (state.stalled) targetPitch = Math.min(targetPitch, -0.34); // the nose drops by itself
+  state.pitch += (targetPitch - state.pitch) * Math.min(1, dt * 2.6 * authority);
+  state.pitch = clamp(state.pitch, -0.85, 0.62);
+
+  // --- energy: thrust, drag, gravity along the path -----------------------
+  const thrust = state.throttle * 8.6; // m/s^2 at full power, sea level
+  let drag = 0.00155 * state.speed * state.speed;
+  if (state.flaps) drag += 0.55 + 0.00045 * state.speed * state.speed;
+  if (state.onGround) drag += 0.35; // rolling resistance
+  if (state.brake && state.onGround) drag += 3.4;
+  const gravityAlongPath = state.onGround ? 0 : GRAVITY * Math.sin(state.pitch);
+  state.speed = clamp(state.speed + (thrust - drag - gravityAlongPath) * dt, 0, MAX_SPEED);
+
+  // --- lift and the vertical ----------------------------------------------
+  // Above the stall the flight path follows the nose. Below it, lift fades
+  // with (v/vStall)^2 and the aeroplane mushes downward.
+  const liftRatio = clamp(state.speed / vStall, 0, 1);
+  const liftFactor = liftRatio * liftRatio;
+  let vspeed = state.speed * Math.sin(state.pitch) * (0.25 + 0.75 * liftFactor);
+  if (!state.onGround && liftFactor < 1) vspeed -= (1 - liftFactor) * 13;
+  state.vspeed = state.onGround ? 0 : vspeed;
+
+  // --- banked turn ----------------------------------------------------------
   if (!state.onGround) {
-    const turnRate = Math.max(-0.6, Math.min(0.6,
-      (Math.tan(state.roll) * PLANE.gravity) / Math.max(state.speed, 26)));
-    state.heading += turnRate * dt;
-  } else if (state.speed > 3) {
-    state.heading += input.rollInput * 0.22 * dt * Math.min(1, state.speed / 18);
+    const turnRate = (GRAVITY * Math.tan(clamp(state.roll, -1.15, 1.15))) / Math.max(state.speed, 17);
+    state.heading = wrapAngle(state.heading + turnRate * dt);
   }
 
-  // --- integrate position -------------------------------------------------
-  const { forward } = aircraftAxes(state.heading, state.pitch, 0);
-  const sink = state.onGround ? 0 : (1 - liftFactor(state)) * 17;
-  const vx = forward.x * state.speed + (state.onGround ? 0 : env.windX);
-  const vz = forward.z * state.speed + (state.onGround ? 0 : env.windZ);
-  const vy = state.onGround ? 0 : forward.y * state.speed - sink;
-  state.verticalSpeed = vy;
-  state.x += vx * dt;
-  state.z += vz * dt;
-  state.y += vy * dt;
-  if (!state.onGround) {
-    state.airTime += dt;
-    state.distanceFlown += state.speed * dt;
-  }
+  // --- move -----------------------------------------------------------------
+  const horizontal = state.speed * Math.cos(state.pitch);
+  state.x += (Math.sin(state.heading) * horizontal + windX) * dt;
+  state.z += (Math.cos(state.heading) * horizontal + windZ) * dt;
+  state.y += state.vspeed * dt;
 
-  // --- ground contact ------------------------------------------------------
-  const groundY = Math.max(terrainHeight(state.x, state.z), SEA_LEVEL);
-  const floorY = groundY + PLANE.gearHeight;
+  // --- fuel -----------------------------------------------------------------
+  const burn = (0.16 + state.throttle * state.throttle * 1.05) * fuelBurn; // %/s
+  state.fuel = clamp(state.fuel - burn * dt, 0, 100);
+
+  // --- ground contact ---------------------------------------------------------
+  const floorY = ground + GEAR_HEIGHT;
   if (state.onGround) {
     state.y = floorY;
-    if (state.speed >= PLANE.rotateSpeed && input.pitchInput > 0.25 && isOnRunway(state.x, state.z, 30)) {
+    state.pitch = Math.max(0, state.pitch * 0.9);
+    const canFly = state.speed > vStall * 1.04 && pitchCmd > 0.12;
+    if (canFly) {
       state.onGround = false;
       state.y = floorY + 0.4;
-      events.push('liftoff');
-    } else if (!isOnRunway(state.x, state.z, 6) && state.speed > 16) {
-      // Rolling off the strip into the grass at speed tears the gear up.
-      state.hull = Math.max(0, state.hull - 22 * dt);
-      events.push('scrape');
-      if (state.hull <= 0) events.push('crash');
+      state.vspeed = 1.2;
+      events.liftedOff = true;
     }
-  } else if (state.y <= floorY) {
-    const verdict = classifyTouchdown(state, groundY);
-    state.y = floorY;
-    events.push(verdict.kind);
-    if (verdict.damage > 0) state.hull = Math.max(0, state.hull - verdict.damage);
-    if (verdict.kind === 'touchdown' || verdict.kind === 'hard-landing') {
+  } else {
+    state.airborneTime += dt;
+    if (state.y <= floorY) {
+      state.y = floorY;
       state.onGround = true;
-      state.pitch = approach(state.pitch, 0, 10, dt);
-      state.roll = approach(state.roll, 0, 10, dt);
-      state.verticalSpeed = 0;
+      events.touchedDown = true;
+      events.touchdownVspeed = state.vspeed;
+      events.touchdownSpeed = state.speed;
+      state.vspeed = 0;
+      state.roll *= 0.3;
     }
   }
   return events;
 }
 
-// Judges a ground contact the way a check pilot would: where, how fast down,
-// how banked, how fast along. Returns kind + hull damage.
-export function classifyTouchdown(state, groundY) {
-  const onStrip = isOnRunway(state.x, state.z, 4);
-  const inSea = groundY <= SEA_LEVEL + 0.5 && terrainHeight(state.x, state.z) < SEA_LEVEL;
-  const sink = -state.verticalSpeed;
-  if (inSea) return { kind: 'splash', damage: 100 };
-  if (Math.abs(state.roll) > 0.5) return { kind: 'crash', damage: 100 };
-  if (sink > 11) return { kind: 'crash', damage: 100 };
-  if (!onStrip) {
-    // A forced landing on a beach or meadow: survivable if flown gently.
-    if (sink <= 3.2 && state.speed <= 42 && Math.abs(state.roll) <= 0.22) {
-      return { kind: 'hard-landing', damage: 26 };
-    }
-    return { kind: 'crash', damage: 100 };
-  }
-  if (sink > 6.5 || state.speed > 62) return { kind: 'hard-landing', damage: 34 };
-  if (sink > 4.2) return { kind: 'hard-landing', damage: 12 };
-  return { kind: 'touchdown', damage: 0 };
+/**
+ * Grade an arrival. runway: { x, zMin, zMax, halfWidth, heading }.
+ * Returns { onRunway, grade, damage, crashed, reasons[] } where grade is
+ * 'greased' | 'firm' | 'hard' | 'crash' | 'off-field'.
+ */
+export function evaluateLanding(state, runway, touchdownVspeed) {
+  const reasons = [];
+  const along = state.z - (runway.zMin + runway.zMax) / 2;
+  const halfLength = (runway.zMax - runway.zMin) / 2;
+  const lateral = Math.abs(state.x - runway.x);
+  const alignErr = Math.abs(wrapAngle(state.heading - runway.heading));
+  const alignErrReciprocal = Math.abs(wrapAngle(state.heading - runway.heading - Math.PI));
+  const aligned = Math.min(alignErr, alignErrReciprocal) < 0.22;
+  const onRunway = lateral <= runway.halfWidth && Math.abs(along) <= halfLength && aligned;
+
+  const sink = Math.abs(touchdownVspeed ?? state.vspeed);
+  let damage = 0;
+  if (sink > 2.2) { damage += (sink - 2.2) * 7; reasons.push(`sink ${sink.toFixed(1)} m/s`); }
+  if (state.speed > 46) { damage += (state.speed - 46) * 0.9; reasons.push('fast over the fence'); }
+  if (Math.abs(state.roll) > 0.32) { damage += 14; reasons.push('wing low at touchdown'); }
+  if (!onRunway) { damage += 26; reasons.push(aligned ? 'off the strip' : 'not lined up with the strip'); }
+
+  const crashed = sink > 7.5 || damage >= 70;
+  let grade;
+  if (crashed) grade = 'crash';
+  else if (!onRunway) grade = 'off-field';
+  else if (damage <= 1 && sink <= 1.1) grade = 'greased';
+  else if (damage <= 10) grade = 'firm';
+  else grade = 'hard';
+  return { onRunway, grade, damage: Math.round(damage), crashed, sink, lateral, reasons };
 }
 
-// 0..100 style points for a landing on the strip: gentle sink, on the
-// centreline, at a sane speed, wings level.
-export function landingScore(state) {
-  if (!isOnRunway(state.x, state.z, 4)) return 0;
-  const sink = Math.max(0, -state.verticalSpeed);
-  const centre = Math.abs(state.x - RUNWAY.centerX) / (RUNWAY.width / 2);
-  let score = 100;
-  score -= sink * 9;
-  score -= centre * 26;
-  score -= Math.max(0, state.speed - 44) * 1.4;
-  score -= Math.abs(state.roll) * 40;
-  return Math.max(0, Math.round(score));
-}
-
-export function knots(metresPerSecond) {
-  return metresPerSecond * 1.94384;
-}
-
-export function feet(metres) {
-  return metres * 3.28084;
+/** Score a finished night's work. All inputs are plain numbers. */
+export function scoreNight({ objectivesDone, objectivesTotal, seconds, fuelLeft, hullLeft, landingGrade, difficultyMult = 1 }) {
+  const objectivePoints = objectivesDone * 1000;
+  const completionBonus = objectivesDone === objectivesTotal ? 1500 : 0;
+  const timeBonus = Math.max(0, Math.round(2400 - seconds * 4));
+  const fuelBonus = Math.round(fuelLeft * 9);
+  const hullBonus = Math.round(hullLeft * 7);
+  const landingPoints = { greased: 900, firm: 550, hard: 220, 'off-field': 60, crash: 0 }[landingGrade] ?? 0;
+  const total = Math.round(
+    (objectivePoints + completionBonus + timeBonus + fuelBonus + hullBonus + landingPoints) * difficultyMult,
+  );
+  const grade = total >= 9500 ? 'S' : total >= 8000 ? 'A' : total >= 6200 ? 'B' : total >= 4200 ? 'C' : 'D';
+  return { objectivePoints, completionBonus, timeBonus, fuelBonus, hullBonus, landingPoints, total, grade };
 }

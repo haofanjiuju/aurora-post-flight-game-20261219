@@ -1,1 +1,1 @@
-[{"name":"1-cover.jpg","query":"?shot=cover"},{"name":"2-cockpit.jpg","query":"?shot=cockpit"},{"name":"3-cargo.jpg","query":"?shot=cargo"},{"name":"4-complete.jpg","query":"?shot=complete"}]
+[{"name":"1-cover.jpg","query":"?shot=cover&seed=1"},{"name":"2-cockpit.jpg","query":"?shot=cockpit&seed=1"},{"name":"3-mission.jpg","query":"?shot=mission&seed=1"},{"name":"4-debrief.jpg","query":"?shot=debrief&seed=1"}]
